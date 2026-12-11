@@ -2,7 +2,7 @@
 #
 # The game's source is private. This repository's logs, caches and artifacts
 # are public, so this workflow:
-#   - checks the source out with a read-only deploy key, on the runner only;
+#   - fetches the source with a read-only deploy key, on the runner only;
 #   - keeps compiler and game output out of the log (it can quote source);
 #   - uses no cache and no artifact, and never runs for a pull request.
 # Started by `just release` in the source repository.
@@ -57,6 +57,8 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: open
+    # Holds the deploy key, for the main branch only.
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -68,12 +70,21 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
-        with:
-          repository: andrewthetechie/space-game
-          ref: refs/tags/${{ inputs.tag }}
-          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
-          persist-credentials: false
+      # Not actions/checkout: it prints the source's commit subject.
+      - name: Fetch the source
+        env:
+          DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+        run: |
+          git config --global core.autocrlf false
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" >"$RUNNER_TEMP/known_hosts"
+          known_hosts=$RUNNER_TEMP/known_hosts
+          if [[ $RUNNER_OS == Windows ]]; then known_hosts=$(cygpath -m "$known_hosts"); fi
+          eval "$(ssh-agent -s)" >/dev/null
+          trap 'ssh-agent -k >/dev/null' EXIT
+          tr -d '\r' <<<"$DEPLOY_KEY" | ssh-add -q - 2>/dev/null || { echo "::error::the deploy key did not load"; exit 1; }
+          export GIT_SSH_COMMAND="ssh -o UserKnownHostsFile=$known_hosts -o StrictHostKeyChecking=yes"
+          git clone -q --depth 1 --branch "$TAG" git@github.com:andrewthetechie/space-game.git . >/dev/null 2>&1 \
+            || { echo "::error::the source did not clone at $TAG"; exit 1; }
 
       - name: Install the system libraries (Linux)
         if: runner.os == 'Linux'
