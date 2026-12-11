@@ -63,7 +63,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows, os: windows-2022 }
+          # Not windows-2022: its software renderer loses the device, and the
+          # smoke run needs one (the runner has no graphics card).
+          - { name: Windows, os: windows-2025 }
           - { name: macOS, os: macos-15 }
           # The oldest Ubuntu GitHub offers, so the binary runs on older systems.
           - { name: Linux, os: ubuntu-22.04 }
