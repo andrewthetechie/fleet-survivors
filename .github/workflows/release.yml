@@ -106,6 +106,8 @@ jobs:
           if ! bash scripts/release/package.sh "$TAG" "$RUNNER_TEMP/out" >"$log" 2>&1; then
             # Codes and crate names only: the full log can quote the source.
             grep -oE 'error\[E[0-9]+\]|LNK[0-9]+|could not compile `[a-z0-9_-]+`|ld: .{0,40}not found|content error|panicked at|Unable to find a GPU|codesign|package: [a-z ]+' "$log" | sort | uniq -c || true
+            # Once the build is done, what is left is the game's own output.
+            sed '1,/Finished `release` profile/d' "$log" | grep -A3 -E 'panicked at|^package:' | cut -c1-400 || true
             echo "::error::the $RUNNER_OS package failed; run scripts/release/package.sh on that platform"
             exit 1
           fi
