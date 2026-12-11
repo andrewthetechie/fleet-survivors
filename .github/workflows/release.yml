@@ -1,0 +1,129 @@
+# Builds Fleet Survivors for Windows, macOS and Linux and publishes a release.
+#
+# The game's source is private. This repository's logs, caches and artifacts
+# are public, so this workflow:
+#   - checks the source out with a read-only deploy key, on the runner only;
+#   - keeps compiler and game output out of the log (it can quote source);
+#   - uses no cache and no artifact, and never runs for a pull request.
+# Started by `just release` in the source repository.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The source tag to build, for example v0.2.0
+        required: true
+        type: string
+      draft:
+        description: Leave the release as a draft
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAG: ${{ inputs.tag }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  open:
+    name: Open a draft
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Open a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::bad tag"; exit 1; }
+          if state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            [[ $state == true ]] || { echo "::error::$TAG is already published"; exit 1; }
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" --draft --title "Fleet Survivors $TAG" --notes-file release-notes.md
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: open
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-2022 }
+          - { name: macOS, os: macos-15 }
+          # The oldest Ubuntu GitHub offers, so the binary runs on older systems.
+          - { name: Linux, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: andrewthetechie/space-game
+          ref: refs/tags/${{ inputs.tag }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+
+      - name: Install the system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y pkg-config libudev-dev libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-0 libasound2-dev mesa-vulkan-drivers libvulkan1 >/dev/null
+
+      - name: Install the toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update >/dev/null 2>&1
+          if [[ $RUNNER_OS == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1
+          fi
+
+      - name: Build, pack and smoke-run
+        run: |
+          log="$RUNNER_TEMP/package.log"
+          if ! bash scripts/release/package.sh "$TAG" "$RUNNER_TEMP/out" >"$log" 2>&1; then
+            # Codes and crate names only: the full log can quote the source.
+            grep -oE 'error\[E[0-9]+\]|LNK[0-9]+|could not compile `[a-z0-9_-]+`|ld: .{0,40}not found|content error|panicked at|Unable to find a GPU|codesign|package: [a-z ]+' "$log" | sort | uniq -c || true
+            echo "::error::the $RUNNER_OS package failed; run scripts/release/package.sh on that platform"
+            exit 1
+          fi
+          ls -l "$RUNNER_TEMP/out"
+
+      - name: Upload to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/out/* --clobber
+
+  finish:
+    name: Publish
+    needs: [open, build]
+    if: always() && needs.open.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish, or drop the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT: ${{ needs.build.result }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          if [[ $BUILT != success ]]; then
+            gh release delete "$TAG" --yes
+            echo "::error::a platform failed, so nothing was published"
+            exit 1
+          fi
+          if [[ $DRAFT == true ]]; then
+            echo "$TAG is built and left as a draft"
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
